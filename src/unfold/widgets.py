@@ -961,10 +961,12 @@ class UnfoldAdminDependentAutocompleteSelect(AutocompleteSelect):
         *args: Any,
         parent_field_name: str,
         source_admin: Any,
+        parent_from_form: bool = False,
         **kwargs: Any,
     ) -> None:
         self.parent_field_name = parent_field_name
         self.source_admin = source_admin
+        self.parent_from_form = parent_from_form
         super().__init__(*args, **kwargs)
 
     def get_url(self) -> str:
@@ -977,6 +979,8 @@ class UnfoldAdminDependentAutocompleteSelect(AutocompleteSelect):
     ) -> dict[str, Any]:
         attrs = super().build_attrs(base_attrs, extra_attrs=extra_attrs)
         attrs["data-dependent-autocomplete-parent"] = self.parent_field_name
+        if self.parent_from_form:
+            attrs["data-dependent-autocomplete-source"] = "parent"
         return attrs
 
     @property

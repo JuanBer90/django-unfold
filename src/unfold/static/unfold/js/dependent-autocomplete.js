@@ -10,6 +10,9 @@
 
 	function resolveParent(child) {
 		const parentName = child.dataset.dependentAutocompleteParent;
+		if (child.dataset.dependentAutocompleteSource === "parent") {
+			return document.getElementById("id_" + parentName);
+		}
 		const parentId = "id_" + fieldNameForParent(child, parentName);
 		return document.getElementById(parentId);
 	}

@@ -1187,11 +1187,12 @@ class AddressAdmin(ModelAdmin):
 class PersonLocationInline(TabularInline):
     model = PersonLocation
     extra = 1
-    autocomplete_fields = ["selected_state", "selected_city"]
+    autocomplete_fields = ["selected_state", "selected_city", "backup_city"]
     autocomplete_dependencies = {
         "selected_state": {
             "depends_on": "selected_country",
             "lookup": "country",
+            "source": "parent",
         },
         "selected_city": {
             "depends_on": "selected_state",

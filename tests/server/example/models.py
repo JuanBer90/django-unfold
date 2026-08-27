@@ -240,6 +240,9 @@ class Address(models.Model):
 
 class Person(models.Model):
     name = models.CharField(max_length=100)
+    selected_country = models.ForeignKey(
+        Country, on_delete=models.CASCADE, null=True, blank=True
+    )
 
     def __str__(self):
         return self.name
@@ -250,6 +253,13 @@ class PersonLocation(models.Model):
     selected_country = models.ForeignKey(Country, on_delete=models.CASCADE)
     selected_state = models.ForeignKey(State, on_delete=models.CASCADE)
     selected_city = models.ForeignKey(City, on_delete=models.CASCADE)
+    backup_city = models.ForeignKey(
+        City,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="backup_person_locations",
+    )
     street = models.CharField(max_length=200)
 
     def __str__(self):

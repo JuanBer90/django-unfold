@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any
 from django.contrib import messages
 from django.contrib.admin import AdminSite
 from django.contrib.admin.filters import ListFilter
+from django.contrib.admin.options import InlineModelAdmin
 from django.contrib.admin.views.autocomplete import AutocompleteJsonView
 from django.contrib.admin.views.main import ChangeList as BaseChangeList
 from django.contrib.auth.mixins import PermissionRequiredMixin
@@ -159,6 +160,7 @@ class DependentAutocompleteJsonView(AutocompleteJsonView):
     """Apply one configured ForeignKey filter before Django's autocomplete search."""
 
     source_model_admin = None
+    host_model_admin = None
 
     def process_request(self, request: HttpRequest):
         result = super().process_request(request)
@@ -180,10 +182,19 @@ class DependentAutocompleteJsonView(AutocompleteJsonView):
         if "__" in lookup:
             raise PermissionDenied
 
+        parent_model = self.source_model_admin.model
+        if dependency.get("source") == "parent":
+            if not isinstance(self.source_model_admin, InlineModelAdmin):
+                raise PermissionDenied
+            host = self.host_model_admin
+            if host is None or getattr(host, "model", None) is None:
+                raise PermissionDenied
+            if host.model is not self.source_model_admin.parent_model:
+                raise PermissionDenied
+            parent_model = host.model
+
         try:
-            self.source_parent_field = self.source_model_admin.model._meta.get_field(
-                parent_name
-            )
+            self.source_parent_field = parent_model._meta.get_field(parent_name)
             self.target_parent_field = result[1].model._meta.get_field(lookup)
         except FieldDoesNotExist as exc:
             raise PermissionDenied from exc

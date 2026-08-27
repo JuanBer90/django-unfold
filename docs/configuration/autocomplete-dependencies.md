@@ -15,7 +15,9 @@ Requirements:
 - The related model's `ModelAdmin` must define `search_fields`, as required by Django autocomplete.
 - `lookup` must be a direct ForeignKey field name on the autocomplete target model. Relation traversal with `__` is not supported.
 
-The same mapping works on `ModelAdmin` and Unfold inlines. Dependencies resolve on the same form, or on the same inline row.
+The same mapping works on `ModelAdmin` and Unfold inlines. By default, dependencies resolve on the same form, or on the same inline row.
+
+On a direct `InlineModelAdmin`, set `source` to `"parent"` so `depends_on` refers to a ForeignKey on the **top-level hosting ModelAdmin** change form. `"parent"` is the only supported `source` value. Nested-inline parent resolution is not supported.
 
 Changing a parent clears dependent descendants. Existing saved values stay visible until the parent changes.
 
@@ -97,6 +99,7 @@ class PersonLocationInline(TabularInline):
         "selected_state": {
             "depends_on": "selected_country",
             "lookup": "country",
+            "source": "parent",
         },
         "selected_city": {
             "depends_on": "selected_state",
@@ -106,3 +109,5 @@ class PersonLocationInline(TabularInline):
 ```
 
 `selected_city` depends on the `selected_state` form field. Results are filtered with `City.state`, not a field named `selected_state`.
+
+On `PersonLocationInline`, `selected_state` depends on `selected_country` on the parent `Person` change form (`source: "parent"`). Inline `selected_city` still depends on the same-row `selected_state`.

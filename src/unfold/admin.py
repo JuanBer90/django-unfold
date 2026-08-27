@@ -253,10 +253,13 @@ class ModelAdmin(
         request: HttpRequest,
         source_admin: InlineModelAdmin | Any | None = None,
     ) -> HttpResponse:
-        return DependentAutocompleteJsonView.as_view(
-            admin_site=self.admin_site,
-            source_model_admin=source_admin or self,
-        )(request)
+        kwargs = {
+            "admin_site": self.admin_site,
+            "source_model_admin": source_admin or self,
+        }
+        if source_admin is not None and source_admin is not self:
+            kwargs["host_model_admin"] = self
+        return DependentAutocompleteJsonView.as_view(**kwargs)(request)
 
     def _path_from_custom_url(self, custom_url: tuple[str, str, View]) -> URLPattern:
         return path(

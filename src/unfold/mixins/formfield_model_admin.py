@@ -77,7 +77,12 @@ class FormFieldModelAdminMixin(BaseModelAdmin):
         lookup = dependency.get("lookup")
         if not isinstance(depends_on, str) or not isinstance(lookup, str):
             return None
-        return {"depends_on": depends_on, "lookup": lookup}
+        config = {"depends_on": depends_on, "lookup": lookup}
+        if "source" in dependency:
+            if dependency.get("source") != "parent":
+                return None
+            config["source"] = "parent"
+        return config
 
     def get_dependent_autocomplete_url_name(self) -> str:
         if isinstance(self, InlineModelAdmin):
@@ -109,6 +114,7 @@ class FormFieldModelAdminMixin(BaseModelAdmin):
                         using=kwargs.get("using"),
                         parent_field_name=dependency["depends_on"],
                         source_admin=self,
+                        parent_from_form=dependency.get("source") == "parent",
                     )
             elif db_field.name not in self.radio_fields:
                 kwargs["widget"] = widgets.UnfoldAdminSelectWidget()
@@ -249,6 +255,12 @@ class FormFieldModelAdminMixin(BaseModelAdmin):
                     )
                 )
                 continue
+            parent_from_form, source_error = self._check_autocomplete_dependency_source(
+                dependency
+            )
+            if source_error:
+                errors.append(source_error)
+                continue
             if isinstance(dependency, str):
                 parent_name = dependency
                 lookup = dependency
@@ -287,21 +299,50 @@ class FormFieldModelAdminMixin(BaseModelAdmin):
                 continue
             errors.extend(
                 self._check_autocomplete_dependency_fields(
-                    child_name, parent_name, lookup
+                    child_name, parent_name, lookup, parent_from_form=parent_from_form
                 )
             )
         return errors
 
+    def _check_autocomplete_dependency_source(
+        self, dependency: Any
+    ) -> tuple[bool, checks.Error | None]:
+        if not isinstance(dependency, Mapping) or "source" not in dependency:
+            return False, None
+        if dependency.get("source") != "parent":
+            return False, checks.Error(
+                "autocomplete_dependencies 'source' only supports 'parent'.",
+                obj=self,
+                id="unfold.E010",
+            )
+        if not isinstance(self, InlineModelAdmin):
+            return False, checks.Error(
+                "source='parent' is only valid on InlineModelAdmin.",
+                obj=self,
+                id="unfold.E011",
+            )
+        return True, None
+
     def _check_autocomplete_dependency_fields(
-        self, child_name: str, parent_name: str, lookup: str
+        self,
+        child_name: str,
+        parent_name: str,
+        lookup: str,
+        parent_from_form: bool = False,
     ) -> list[checks.Error]:
+        parent_model = self.parent_model if parent_from_form else self.model
         try:
             child_field = self.model._meta.get_field(child_name)
-            parent_field = self.model._meta.get_field(parent_name)
+            parent_field = parent_model._meta.get_field(parent_name)
         except FieldDoesNotExist:
+            label = (
+                f"{self.model._meta.label} and {parent_model._meta.label}"
+                if parent_from_form
+                else self.model._meta.label
+            )
             return [
                 checks.Error(
-                    f"'{child_name}' and '{parent_name}' must be fields on {self.model._meta.label}.",
+                    f"'{child_name}' and '{parent_name}' must be fields on {label}.",
                     obj=self,
                     id="unfold.E004",
                 )

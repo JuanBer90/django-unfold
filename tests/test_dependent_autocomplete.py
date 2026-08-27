@@ -1,4 +1,5 @@
 import json
+import re
 from http import HTTPStatus
 
 import pytest
@@ -7,7 +8,13 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.test import Client, RequestFactory
 from django.urls import reverse
-from example.admin import AddressAdmin, CityAdmin, CountryAdmin, StateAdmin
+from example.admin import (
+    AddressAdmin,
+    CityAdmin,
+    CountryAdmin,
+    PersonLocationInline,
+    StateAdmin,
+)
 from example.models import Address, City, Country, Person, PersonLocation, State
 
 from unfold.admin import GenericTabularInline, ModelAdmin, TabularInline
@@ -88,6 +95,26 @@ def test_shorthand_dependency_is_normalized():
     assert model_admin.get_autocomplete_dependency_config("selected_city") == {
         "depends_on": "selected_state",
         "lookup": "selected_state",
+    }
+
+
+def test_parent_source_dependency_is_normalized():
+    class ParentSourceInline(TabularInline):
+        model = PersonLocation
+        autocomplete_dependencies = {
+            "selected_state": {
+                "depends_on": "selected_country",
+                "lookup": "country",
+                "source": "parent",
+            }
+        }
+
+    inline = ParentSourceInline(Person, UnfoldAdminSite())
+
+    assert inline.get_autocomplete_dependency_config("selected_state") == {
+        "depends_on": "selected_country",
+        "lookup": "country",
+        "source": "parent",
     }
 
 
@@ -296,6 +323,28 @@ def test_change_form_preserves_chained_dependent_values(
             ["selected_city"],
             ["unfold.E002"],
         ),
+        (
+            {
+                "selected_city": {
+                    "depends_on": "selected_state",
+                    "lookup": "state",
+                    "source": "row",
+                }
+            },
+            ["selected_city"],
+            ["unfold.E010"],
+        ),
+        (
+            {
+                "selected_city": {
+                    "depends_on": "selected_state",
+                    "lookup": "state",
+                    "source": "parent",
+                }
+            },
+            ["selected_city"],
+            ["unfold.E011"],
+        ),
     ],
 )
 def test_invalid_autocomplete_dependencies_raise_system_checks(
@@ -411,6 +460,187 @@ def test_standalone_modeladmin_does_not_control_inline_config(geography):
             admin_site=admin_site,
             source_model_admin=standalone,
         )(request())
+
+
+@pytest.mark.django_db
+def test_parent_form_dependency_filters_by_host_country(
+    dependent_admin_client, geography
+):
+    url = reverse("admin:example_person_personlocationinline_dependent_autocomplete")
+    united_states = geography["united_states"]
+    california = geography["states"]["california"]
+
+    state_response = dependent_admin_client.get(
+        url,
+        {
+            "term": "",
+            "app_label": "example",
+            "model_name": "personlocation",
+            "field_name": "selected_state",
+            "dependent_parent": str(united_states.pk),
+        },
+    )
+    city_response = dependent_admin_client.get(
+        url,
+        {
+            "term": "",
+            "app_label": "example",
+            "model_name": "personlocation",
+            "field_name": "selected_city",
+            "dependent_parent": str(california.pk),
+        },
+    )
+
+    assert state_response.status_code == HTTPStatus.OK
+    assert result_texts(state_response) == ["California", "Texas"]
+    assert result_texts(city_response) == ["Los Angeles", "San Francisco"]
+
+
+@pytest.mark.django_db
+def test_parent_form_dependency_without_host_is_forbidden(geography):
+    inline = PersonLocationInline(Person, site)
+    user = get_user_model().objects.create_superuser(
+        "parent-host", "parent-host@example.com", "password"
+    )
+    factory = RequestFactory()
+    http_request = factory.get(
+        "/dependent-autocomplete/",
+        {
+            "term": "",
+            "app_label": "example",
+            "model_name": "personlocation",
+            "field_name": "selected_state",
+            "dependent_parent": str(geography["united_states"].pk),
+        },
+    )
+    http_request.user = user
+
+    with pytest.raises(PermissionDenied):
+        DependentAutocompleteJsonView.as_view(
+            admin_site=site,
+            source_model_admin=inline,
+        )(http_request)
+
+
+@pytest.mark.django_db
+def test_person_change_form_marks_parent_source_on_inline_state(
+    dependent_admin_client, geography
+):
+    person = Person.objects.create(
+        name="Ada", selected_country=geography["united_states"]
+    )
+    PersonLocation.objects.create(
+        person=person,
+        selected_country=geography["united_states"],
+        selected_state=geography["states"]["california"],
+        selected_city=geography["cities"]["san_francisco"],
+        street="1 Market Street",
+    )
+
+    response = dependent_admin_client.get(
+        reverse("admin:example_person_change", args=[person.pk])
+    )
+    content = response.content.decode()
+
+    assert response.status_code == HTTPStatus.OK
+    assert 'data-dependent-autocomplete-source="parent"' in content
+    assert 'data-dependent-autocomplete-parent="selected_country"' in content
+    assert 'data-dependent-autocomplete-parent="selected_state"' in content
+    assert content.count(
+        'data-dependent-autocomplete-source="parent"'
+    ) == content.count('data-dependent-autocomplete-parent="selected_country"')
+
+
+@pytest.mark.django_db
+def test_inline_coexistence_parent_same_row_and_normal_autocomplete(
+    dependent_admin_client, geography
+):
+    person = Person.objects.create(
+        name="Ada", selected_country=geography["united_states"]
+    )
+    PersonLocation.objects.create(
+        person=person,
+        selected_country=geography["united_states"],
+        selected_state=geography["states"]["california"],
+        selected_city=geography["cities"]["san_francisco"],
+        backup_city=geography["cities"]["houston"],
+        street="1 Market Street",
+    )
+
+    response = dependent_admin_client.get(
+        reverse("admin:example_person_change", args=[person.pk])
+    )
+    content = response.content.decode()
+
+    assert response.status_code == HTTPStatus.OK
+
+    dependent_url = reverse(
+        "admin:example_person_personlocationinline_dependent_autocomplete"
+    )
+    normal_url = reverse("admin:autocomplete")
+
+    def inline_select(field_name: str) -> str:
+        match = re.search(
+            rf'<select[^>]*name="[^"]*-0-{field_name}"[^>]*>',
+            content,
+        )
+        assert match, f"No inline select found for {field_name}"
+        return match.group(0)
+
+    state_tag = inline_select("selected_state")
+    city_tag = inline_select("selected_city")
+    backup_city_tag = inline_select("backup_city")
+
+    assert 'data-dependent-autocomplete-parent="selected_country"' in state_tag
+    assert 'data-dependent-autocomplete-source="parent"' in state_tag
+    assert dependent_url in state_tag
+    assert normal_url not in state_tag
+
+    assert 'data-dependent-autocomplete-parent="selected_state"' in city_tag
+    assert 'data-dependent-autocomplete-source="parent"' not in city_tag
+    assert dependent_url in city_tag
+    assert normal_url not in city_tag
+
+    assert "data-dependent-autocomplete-parent" not in backup_city_tag
+    assert "data-dependent-autocomplete-source" not in backup_city_tag
+    assert normal_url in backup_city_tag
+    assert dependent_url not in backup_city_tag
+
+
+def test_parent_source_missing_host_field_raises_e004():
+    class InvalidParentInline(TabularInline):
+        model = PersonLocation
+        autocomplete_fields = ["selected_state"]
+        autocomplete_dependencies = {
+            "selected_state": {
+                "depends_on": "missing",
+                "lookup": "country",
+                "source": "parent",
+            }
+        }
+
+    inline = InvalidParentInline(Person, UnfoldAdminSite())
+    errors = inline.check()
+
+    assert "unfold.E004" in [error.id for error in errors]
+
+
+def test_parent_source_non_fk_host_field_raises_e005():
+    class InvalidParentInline(TabularInline):
+        model = PersonLocation
+        autocomplete_fields = ["selected_state"]
+        autocomplete_dependencies = {
+            "selected_state": {
+                "depends_on": "name",
+                "lookup": "country",
+                "source": "parent",
+            }
+        }
+
+    inline = InvalidParentInline(Person, UnfoldAdminSite())
+    errors = inline.check()
+
+    assert "unfold.E005" in [error.id for error in errors]
 
 
 def test_inline_autocomplete_dependencies_system_checks_run():
